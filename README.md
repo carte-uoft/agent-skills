@@ -10,6 +10,7 @@ A collection of [agent skills](https://agentskills.io) for AI coding assistants
 | [`running-on-alliance-hpc`](skills/running-on-alliance-hpc) | Running experiments, jobs, and GPU/vLLM workloads on Digital Research Alliance of Canada HPC clusters (Nibi, Fir, Narval, Rorqual, Trillium, PAICE) — Slurm sbatch, MIG slices, module+wheelhouse environments, staging code/data, and diagnosing failed jobs. |
 | [`choosing-an-alliance-cluster`](skills/choosing-an-alliance-cluster) | Deciding which Alliance cluster to run on or request an allocation for — by GPU model, MIG/FP8 support, interconnect, compute-node internet, allocation/account, and data locality. Includes a full per-cluster spec sheet. |
 | [`choosing-a-model-by-measurement`](skills/choosing-a-model-by-measurement) | Picking which LLM to run a repeated task on by measuring candidates on your own data instead of reading a leaderboard — designing a bake-off that can actually separate models, building independent ground truth, reporting per-bucket rather than in aggregate, and re-selecting cheaply when a new model ships. |
+| [`spec-first-tdd`](skills/spec-first-tdd) | Writing a behavioral specification before a failing test, and writing the test from the spec only — never from an existing implementation, stub, or your own planned algorithm — so the test doesn't validate a bug it was meant to catch. |
 
 The two Alliance skills are MCP-aware: they look up authoritative, changing facts (quotas,
 RGU/billing, MIG profiles, cluster specs) via the public **Alliance Docs MCP**,
@@ -32,6 +33,7 @@ npx skills add UofT-Carte/agent-skills
 npx skills add https://github.com/UofT-Carte/agent-skills/tree/main/skills/running-on-alliance-hpc
 npx skills add https://github.com/UofT-Carte/agent-skills/tree/main/skills/choosing-an-alliance-cluster
 npx skills add https://github.com/UofT-Carte/agent-skills/tree/main/skills/choosing-a-model-by-measurement
+npx skills add https://github.com/UofT-Carte/agent-skills/tree/main/skills/spec-first-tdd
 ```
 
 Or copy a skill directory straight into your assistant's skills folder
