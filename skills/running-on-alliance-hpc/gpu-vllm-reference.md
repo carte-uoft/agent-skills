@@ -1,136 +1,88 @@
-# GPU selection, MIG, and vLLM on Alliance HPC
+# GPU Selection, MIG, Python Environments, and vLLM on Alliance HPC
 
-Read this before any GPU or vLLM job. These are the things that cost real debugging time and GPU allocations. **Look up the numeric values (RGU, memory, core counts, MIG profile names) via the `alliance-docs` MCP** — pages `Using_GPUs_with_Slurm` and `Nibi` — because they change per cluster and over time. (The official wiki blocks automated web access; the MCP is the machine-readable path. If it's not connected, see `SKILL.md` for the offer-to-install step.) The values below were correct for Nibi's H100-80GB nodes as of this writing — treat them as possibly stale.
+Load before any GPU, MIG, PyTorch, or vLLM job. Verify cluster-specific RGU, bundle ratios, and specifiers via `alliance-docs` MCP (`Using_GPUs_with_Slurm`, `Multi-Instance_GPU`, `Allocations_and_compute_scheduling`, `VLLM`, `Huggingface`, `<Cluster>`).
 
-## GPU models and specifiers per cluster
+## GPU Specifiers & Recommended Bundles
 
-**Always pass an explicit model specifier** — a bare `--gpus=1` may be rejected or land on an arbitrary GPU. Specifiers differ by cluster (confirm via the MCP, page `Using_GPUs_with_Slurm`, or on the cluster with `avail` for GRES):
+Always pass an explicit GPU model specifier. Standardize on **`--gpus-per-node=<spec>:<count>`** everywhere (header and CLI overrides): it is the documented form, co-locates multi-GPU jobs on one node (avoiding `--gpus=N` cross-node scatter), and prevents Slurm rejecting mixed `--gpus=` / `--gpus-per-node=` flags.
 
-| Cluster | GPU model | Whole-GPU specifier | MIG slice specifiers | ~max cores/GPU |
+Discover live GRES on a cluster:
+```bash
+sinfo -o "%G" -h | tr ',' '\n' | grep gpu | sed 's/gpu://g' | cut -d: -f1 | sort -u
+```
+
+| Cluster | Whole GPU | MIG specifiers (max 1/job) | Rec. bundle (whole GPU) | Rec. bundle (MIG: 1g / 2g / 3g) |
 |---|---|---|---|---|
-| Fir | H100-80GB | `h100` | `h100_1g.10gb` / `_2g.20gb` / `_3g.40gb` | 12 |
-| Narval | A100-40GB | `a100` | `a100_1g.5gb` / `_2g.10gb` / `_3g.20gb` / `_4g.20gb` | 12 |
-| Nibi | H100-80GB (+ MI300A) | `h100` (`mi300a`) | `h100_1g.10gb` / `_2g.20gb` / `_3g.40gb` | 14 |
-| Rorqual | H100-80GB | `h100` | `h100_1g.10gb` / `_2g.20gb` / `_3g.40gb` | 16 |
-| Trillium | H100-80GB | `h100` | — (whole GPU only) | whole-node |
-| TamIA | H100-80GB, H200 | `h100`, `h200` | — | — |
-| Killarney | H100-80GB, L40S | `h100`, `l40s` | — | — |
-| Vulcan | L40S-48GB | `l40s` | — | — |
+| **Fir** | `h100` (12.2 RGU) | `nvidia_h100_80gb_hbm3_{1g.10gb,2g.20gb,3g.40gb}` | 12c, 280G | 1c/35G · 3c/70G · 6c/140G |
+| **Narval** | `a100` (4.0 RGU) | `a100_{1g.5gb,2g.10gb,3g.20gb}` (ltd `4g.20gb`) | 12c, 124G | 1c/15G · 3c/31G · 6c/62G |
+| **Nibi** | `h100` (12.2 RGU), `mi300a`* | `h100_{1g.10gb,2g.20gb,3g.40gb}` (or full names) | 14c, 250G | 2c/31G · 4c/62G · 6c/124G |
+| **Rorqual** | `h100` (12.2 RGU) | `h100_{1g.10gb,2g.20gb,3g.40gb}` (or full names) | 16c, 124G | 2c/15G · 4c/31G · 8c/62G |
+| **Trillium** | `h100` (12.2 RGU; H200/B200 check MCP) | None (1 GPU or 4N whole nodes only; `--mem` ignored) | 24c, 188G | — |
+| **TamIA** | `h100`, `h200` | None (whole-node only: `h100:4` or `h200:8`) | Node | — |
+| **Killarney** | `h100`, `l40s` | None | Check MCP | — |
+| **Vulcan** | `l40s` | None | Check MCP | — |
 
-(The long form `nvidia_h100_80gb_hbm3_2g.20gb` is equivalent to the `h100_2g.20gb` synonym on H100 clusters.) Match CPU/mem to the GPU using the **bundle characteristics** table (via the MCP) — over-asking delays scheduling. Use `choosing-an-alliance-cluster` to pick which of these to target.
+*Nibi `mi300a`: ROCm only (`/opt/rocm`), whole-node scheduling.
 
-## Choosing a slice vs whole GPU — worked example (Nibi H100)
+**MIG RGU & sizing:**
+- H100 MIG RGUs: `1g.10gb` = 1.74, `2g.20gb` = 3.48, `3g.40gb` = 6.1, whole `h100` = 12.2. (A100 MIG RGUs: 0.57 / 1.14 / 2.0 / whole 4.0.)
+- Requesting **>1 MIG instance per job is rejected** (MIG lacks CUDA IPC). Use a larger slice, whole GPU, or job array.
+- Over-requesting CPU or RAM beyond the cluster's RGU bundle ratio bills you for extra RGU equivalents and delays scheduling.
 
-Nibi GPU nodes are **8× H100 SXM (80 GB), NVLink**, 112 cores, ~2000 GB RAM → a per-GPU "bundle" of ≈ **14 cores / 250 GB**. About half the GPU nodes are MIG-partitioned. The *method* below is identical on Fir/Rorqual (H100) and Narval (A100); only the specifiers and RGU values change.
+## Python Environment & Wheelhouse Setup
 
-**Rule: request the smallest MIG slice the model fits in.** Slices cost proportionally fewer RGU *and* schedule far sooner because they backfill into scheduler gaps. A 30-min `2g.20gb` job can start almost immediately; a `--gpus=h100:4` job waits for four free GPUs on one node.
-
-| GPU request (Nibi H100) | RGU/billing | recommended cores / mem | use for |
-|---|---|---|---|
-| `--gpus=h100_1g.10gb:1` | ~1.74 | 2 cores, ~31 GB | ≤ ~10 GB weights |
-| `--gpus=h100_2g.20gb:1` | ~3.48 | 4 cores, ~62 GB | a 4B/8B model at modest resolution |
-| `--gpus=h100_3g.40gb:1` | ~6.1 | 6–7 cores, ~124 GB | a 40-GB-class / 8B dense model |
-| `--gpus=h100:1` (whole) | ~12.2 | 14 cores, 250 GB | doesn't fit a slice; ~60 GB MoE |
-| `--gpus=h100:N` `--nodes=1` | N × 12.2 | N × bundle | tensor-parallel / model > one GPU |
-
-RGU drives fair-share priority; 8 full H100s ≈ 98 RGU, so expect some tasks to sit `PD` rather than all starting at once. (On Narval, an A100 whole GPU and its `a100_*g.*` slices carry different RGU — look them up.)
-
-## Multi-GPU placement — two gotchas
-
-**Pin multi-GPU jobs to one node.** `--gpus=N` is a *total TRES count* — Slurm may satisfy it across multiple nodes. A single-process tensor-parallel job (vLLM, DeepSpeed, `torchrun` on one node) then sees only its launch node's GPUs and dies:
-
-```
-ValueError: World size (4) is larger than the number of available GPUs (1) in this node.
-```
-
-Fix — co-locate:
-```bash
-sbatch --nodes=1 --gpus=h100:4 --cpus-per-task=32 --mem=250G --time=0-08:00 job.sbatch
-# (--gpus-per-node=h100:4 also co-locates; if you use it, don't ALSO carry a --gpus= default)
-```
-
-**Don't mix GPU-request forms.** Pick **one** form per job. If the sbatch header uses `--gpus=…` and you add `--gpus-per-node=…` on the CLI, the cluster **rejects the job**. Standardize on `--gpus=` everywhere (header *and* overrides) so they compose.
-
-## Software environment recipe
-
-No conda. Load modules → virtualenv → `pip --no-index` from the wheelhouse.
+No conda. Build **once on a login node** (concurrent tasks installing into a shared venv corrupt it). For many short jobs, build per-job inside `$SLURM_TMPDIR` from a frozen `requirements.txt` (on Trillium, keep venv in `$HOME` since `$SLURM_TMPDIR` is RAM disk).
 
 ```bash
-# load StdEnv + the exact toolchain modules you need, BEFORE the venv.
-# confirm versions first: module spider opencv
-module load StdEnv/2023 gcc python/3.12 opencv cuda
-
-virtualenv --no-download env        # --no-download: use the module's pip/setuptools
+# Confirm module versions first: module spider opencv
+module load StdEnv/2023 gcc python/3.12 opencv cuda   # or StdEnv/2026 if wheels exist
+virtualenv --no-download env
 source env/bin/activate
 pip install --no-index --upgrade pip
 
-# wheelhouse first (CUDA-matched, no compiling), PyPI fallback only if needed
+# Check wheelhouse contents (covers 3 most recent Python versions for loaded StdEnv)
+avail_wheels 'vllm*'
+
+# Prefer wheelhouse (--no-index); fall back to PyPI only for pure-Python/missing packages
 pip install --no-index vllm torchvision accelerate pillow pyyaml pytest \
   || pip install vllm torchvision accelerate pillow pyyaml pytest
-# discover wheelhouse contents:  avail_wheels 'vllm*'
-```
 
-**Some deps must come from a MODULE, not pip.** vLLM depends on `opencv-python-headless`; the wheelhouse serves a *dummy* wheel for it (and for `pyarrow`) that always fails. Loading the **`opencv` module** (and `arrow`) before pip makes pip see the requirement as already satisfied and skip it. Create the venv with access to module packages (`virtualenv --no-download`, or `--system-site-packages`). General lesson: when a wheelhouse install fails on a system-ish library, find a module that provides it and load it first.
-
-**Editable installs need build deps pre-installed** (with `--no-build-isolation`, so pip doesn't refetch torch):
-```bash
+# Editable local package without refetching torch:
 pip install --no-index hatchling editables || pip install hatchling editables
 pip install -e . --no-deps --no-build-isolation
 ```
 
-**Build the venv ONCE on the login node.** Concurrent array tasks installing into the *same* venv path race and corrupt it. Build (+ patch + prefetch) once on login; GPU jobs only `source` it. For thousands of short jobs, build into `$SLURM_TMPDIR` per-job (node-local disk imports far faster than thousands of tiny files on the parallel FS) or pack a squashfs/`venv --copies` tarball.
+**Dummy-wheel trap (`opencv`, `pyarrow`, `mpi4py`):** The wheelhouse ships dummy wheels that intentionally error so pip uses system modules instead. If a dummy-wheel error fires: `deactivate`, `module load opencv` / `arrow` / `mpi4py` (matching your Python version), reactivate, and re-run `pip install`. Always load those same modules in your `sbatch` script.
 
-**Prefetch model weights on the login node**, then run offline (`hf` ships with the `huggingface_hub`/`transformers` install above):
+## Prefetching Hugging Face Models (Login Node)
+
+Always download weights on a login node (mandatory on air-gapped clusters; avoids wasting GPU time everywhere):
 ```bash
-export HF_HOME="${SCRATCH:?run on a login node}/hf"   # on SCRATCH (tens of GB); NOT $HOME
-hf auth login                                         # only for GATED/private models (Llama, etc.); or: export HF_TOKEN=...
-hf download "$MODEL_ID"                                # snapshots + resumes partials
-# in the job: HF_HUB_OFFLINE=1, TRANSFORMERS_OFFLINE=1, and HF_HOME pointing at the SAME path
+export HF_HOME="${SCRATCH:?run on cluster}/hf"         # keep off $HOME quota
+hf auth login                                         # gated/private models only
+HF_HUB_DISABLE_XET=1 hf download --max-workers=1 "$MODEL_ID"
 ```
-A 54-second model-load failure is almost always `HF_HOME` pointing at the wrong/empty path — keep **one canonical `HF_HOME`** across prefetch and every job. Even though Nibi compute nodes have internet, prefetch + offline is the portable, reproducible, no-paid-GPU-download choice (and is *mandatory* on air-gapped clusters).
+- `HF_HUB_DISABLE_XET=1` is required: `hf_xet` currently fails on Alliance systems.
+- In job scripts, point `HF_HOME` to the **exact same path** and set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` (`HF_DATASETS_OFFLINE=1` for datasets).
 
-## vLLM on Alliance — set these in the job script
+## vLLM on Alliance — Required Environment & Gotchas
 
-These four env vars pre-empt the most common crashes:
-
+Set in the job script before launching vLLM:
 ```bash
-# MIG + forking: torch's NVML fast path can't parse a MIG UUID, inits CUDA in the parent;
-# vLLM's forked EngineCore then dies "Cannot re-initialize CUDA in forked subprocess". Spawn.
-export VLLM_WORKER_MULTIPROC_METHOD=spawn
-
-# flashinfer's fused sampler JIT-compiles and needs nvcc at runtime; if you only read
-# answer-token logits you don't need it — use the torch sampler.
-export VLLM_USE_FLASHINFER_SAMPLER=0
-
-# the Alliance vllm build lacks a usable deep_gemm and the warmup probe raises instead of
-# skipping. Disable it (bf16 never needs it; FP8 falls back to cutlass).
-export VLLM_USE_DEEP_GEMM=0
-
-# MoE models: vLLM auto-picks a FlashInfer CUTLASS kernel that JIT-builds with nvcc, which
-# compute nodes DON'T have -> "Could not find nvcc" at engine init. Force the TRITON backend
-# (triton self-compiles, no CUDA toolkit). Harmless for non-MoE models.
-export VLLM_USE_FLASHINFER_MOE_FP16=0
+export VLLM_WORKER_MULTIPROC_METHOD=spawn             # MIG UUID triggers CUDA init in parent; fork crashes
+export VLLM_USE_FLASHINFER_SAMPLER=0                  # avoids runtime nvcc JIT for sampler
+export VLLM_USE_DEEP_GEMM=0                           # Alliance wheel lacks usable deep_gemm; don't pip-install it (torch pin conflict)
+export VLLM_USE_FLASHINFER_MOE_FP16=0                 # forces Triton MoE backend (no nvcc required)
 export VLLM_USE_FLASHINFER_MOE_FP8=0
-```
 
-**No `nvcc` on compute nodes** — only the driver. Any JIT/CUTLASS kernel build fails. Prefer self-compiling backends (TRITON) or `module load cuda` to provide a toolkit.
-
-**Redirect caches onto `$SCRATCH`** (they have hundreds of thousands of small files; `$HOME`/`$PROJECT` have inode quotas):
-```bash
+# Keep high-inode caches off $HOME/$PROJECT
+export HF_HOME="${HF_HOME:-$SCRATCH/hf}"
 export TRITON_CACHE_DIR="$SCRATCH/triton_cache"
 export VLLM_CACHE_ROOT="$SCRATCH/vllm_cache"
 export TORCH_HOME="$SCRATCH/torch"
 mkdir -p "$TRITON_CACHE_DIR" "$VLLM_CACHE_ROOT" "$TORCH_HOME"
 ```
 
-**vLLM can't parse MIG device UUIDs.** On a MIG slice `CUDA_VISIBLE_DEVICES` holds `MIG-<uuid>`; vLLM `int()`-parses it and crashes (`vllm#7211`, `vllm#13815`). Patch the installed copy once at setup time (in `vllm/platforms/interface.py`) to fall back to physical index 0 — a MIG job sees exactly one slice, and capability checks resolve to the parent GPU, which is correct:
-
-```python
-#   try:    return int(physical_device_id)
-#   except ValueError:  return 0   # MIG slice: one visible slice, parent GPU 0
-```
-Make the patch **idempotent and loud**: re-running setup must not double-apply, and it must fail clearly if vLLM's source moves (so you notice on the next upgrade).
-
-**Don't add `deep_gemm` to the install.** Its wheelhouse build pins an older torch that conflicts with vllm's, sending pip into long backtracking. Disable the feature with the env var instead.
-
-**Other knobs:** `gpu_memory_utilization` ~0.90 with `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1` for better CUDA-graph accounting; FP8 frees VRAM for a bigger KV cache (larger batches). `max_tokens` is **not** a decode-speed lever under grammar-guided JSON + `temp=0` — generation stops at the JSON close regardless; to cut decode you must shorten the *schema*, which changes semantics → validate quality.
+- **No `nvcc` on compute nodes** unless `module load cuda` is loaded (driver only by default). Prefer Triton backends or load `cuda`.
+- **MIG UUID parsing bug (`vllm#7211`, `vllm#13815`):** On MIG slices, `CUDA_VISIBLE_DEVICES` is `MIG-<uuid>`. Older vLLM versions fail `int(physical_device_id)` in `vllm/platforms/interface.py`. If triggered, patch the venv copy once at setup time to catch `ValueError` and return `0` (safe because MIG jobs see exactly one slice); make the patch idempotent and fail loudly if the target line changes on upgrade.
+- **Tuning:** `gpu_memory_utilization` ~0.90 + `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1`; FP8 frees VRAM for KV cache. Under grammar-guided JSON with `temperature=0`, lowering `max_tokens` does not speed up decode (generation stops at JSON close); only shortening the schema reduces decode tokens.

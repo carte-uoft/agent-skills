@@ -1,99 +1,75 @@
 ---
 name: choosing-an-alliance-cluster
-description: Use when deciding which Digital Research Alliance of Canada cluster to run a job on or request an allocation for — comparing Fir, Narval, Nibi, Rorqual, Trillium, or the AI-dedicated PAICE clusters (TamIA, Killarney, Vulcan) by GPU model (H100/H200/A100/L40S/MI300A), GPU memory, MIG availability, FP8 support, interconnect, compute-node internet, allocation/account, data locality, or queue wait.
+description: Decide which Digital Research Alliance of Canada HPC cluster to target for a job or RAC request (Fir, Narval, Nibi, Rorqual, Trillium, TamIA, Killarney, Vulcan) based on access/allocations, GPU model/memory/FP8/MIG, interconnect, duration limits, compute-node internet, and data locality.
 ---
 
-# Choosing an Alliance Canada cluster
+# Choosing an Alliance Canada Cluster
 
-## Overview
+Use when choosing among multiple clusters, preparing a RAC request, or re-homing a job that does not fit or schedule. Skip if you only have access to one cluster where the job fits (go directly to `running-on-alliance-hpc`).
 
-The Alliance runs several production clusters that share a software stack but differ in **GPU hardware, interconnect, scheduling model, and local policy**. Picking the right one before you submit (or before you write a RAC request) saves queue time and avoids cross-cluster data moves. This skill is the *decision*; **`running-on-alliance-hpc` is the execution** once you've chosen.
+## Verify Volatile Specs First
 
-**The fleet changes** — clusters are commissioned and retired and specs drift. Confirm current specs and your access via the **`alliance-docs` MCP** (pages `National_systems`, `Using_GPUs_with_Slurm`, the per-cluster page, and `Using_a_resource_allocation`) before relying on the numbers here. (If that MCP isn't connected, see `running-on-alliance-hpc/SKILL.md` for the offer-to-install step.) Don't target an **end-of-life** system — Béluga, Cedar, Graham, and Niagara are retired (Cedar→Fir, Béluga→Rorqual, Niagara→Trillium). Full per-cluster detail is in **`cluster-spec-sheet.md`**.
+Fleet hardware, quotas, and policies change. Query the `alliance-docs` MCP (`search_docs` -> `get_page_content`) on `National_systems`, `Using_GPUs_with_Slurm`, `Allocations_and_compute_scheduling`, `PAICE_Allocations_and_compute_scheduling`, and the target cluster page before relying on static numbers.
+- MCP endpoint (public, no-auth streamable HTTP): `https://alliance-docs-mcp.fly.dev/mcp/` (`https://github.com/carte-uoft/alliance-docs-mcp`). If disconnected, offer to help configure it; do not auto-install without user approval.
+- **Retired compute clusters (do not target):** Béluga (-> Rorqual), Cedar (-> Fir), Graham, Niagara (-> Trillium). OpenStack clouds (Arbutus, etc.) are not Slurm-scheduled.
 
-## When to use / not
+## Decision Sequence
 
-- **Use** when you can run on more than one cluster, or you're writing a RAC/allocation request and choosing a target system, or a job won't fit/won't schedule where you first tried.
-- **Skip** if you hold one allocation on one cluster and the job fits — just use it (read `running-on-alliance-hpc`).
+### 0. Eligibility (Access + Account)
+Both are required:
+1. **Cluster access:** Request per cluster in CCDB (`Resources -> Access Systems`, ~1 h propagation; TamIA is under `Resources -> Artificial Intelligence -> tamIA` + PAICE declaration). An allocation does not auto-grant login access.
+2. **Valid Slurm `--account`:**
+   - `def-<pi>`: default RAP, lowest/opportunistic priority; works on general-purpose clusters and Trillium.
+   - `rrg-<pi>` / `rpp-<pi>`: RAC awards (annual cycle starts ~April 1); higher priority, bound to awarded cluster/resource.
+   - `aip-<pi>`: required for PAICE clusters (Killarney, TamIA, Vulcan); 4 priority tiers, outside RAC. Geo-restrictions: TamIA is Canada-only; Killarney blocks Canada Cyber Threat Assessment countries.
 
-## Step 0 — Can you even run there? (access + allocation)
+If only one cluster passes both gates, stop and run there.
 
-Two separate gates; both must be true:
+### 1. GPU Capability
 
-1. **Per-cluster access.** Even with an allocation you must request access to each cluster in **CCDB → Resources → Access Systems → select cluster → "I request access"** (takes up to ~1 h). No exceptions — a `def-` allocation does *not* auto-grant access to every cluster.
-2. **An allocation (account) valid there.** You pass it as `--account=`:
-   - **`def-<pi>`** — the *default* RAP, auto-created per PI, **lowest (opportunistic) priority**. All sponsored users are members. Works on the general-purpose clusters. Use for general/unallocated research.
-   - **`rrg-<pi>` / `rpp-<pi>`** — a **RAC award** (Resource Allocation Competition; RRG = research groups, RPP = platforms). **Higher priority**, but **granted on specific resources** (e.g. `nibi-gpu`, `fir-cpu`) and only on the clusters you were awarded. RAC year starts ~first week of April.
-   - **`aip-<pi>`** — a **PAICE** AIP-type RAP, required for the AI-dedicated clusters (TamIA, Killarney, Vulcan). Restricted to AI researchers; those clusters are **geo-blocked to Canada**.
-
-   Find what you hold (RAPIs, group names, allocations) on the CCDB portal. If you have multiple groups, you **must** set `--account` explicitly.
-
-If only one cluster passes both gates, you're done — go run.
-
-## Step 1 — Match the GPU to the job
-
-Pick the capability the job *needs*, then the clusters that have it (memory and FP8 are the usual deciders):
-
-| Need | GPU | Clusters |
+| Requirement | GPU | Clusters |
 |---|---|---|
-| FP8 + biggest memory (large LLM training/inference) | **H100-80GB** | Fir, Nibi, Rorqual, Trillium; PAICE: Killarney (perf), TamIA |
-| Largest single-GPU memory (huge models) | **H200 ~141GB** / **MI300A ~128GB (unified, ROCm-only)** | TamIA (H200); Nibi (MI300A) |
-| ≤40 GB, FP16/BF16, no FP8 needed | **A100-40GB** | Narval (the only big A100 fleet) |
-| Inference / smaller models, cost-efficient | **L40S-48GB** | PAICE: Vulcan, Killarney (standard) |
+| FP8 + 80 GB VRAM | H100-80GB | Fir, Nibi, Rorqual, Trillium; PAICE: Killarney (perf), TamIA |
+| >80 GB single-GPU VRAM | H200-141GB / B200-180GB | TamIA (H200), Trillium (1 H200 node; B200s verify via MCP) |
+| Unified CPU+GPU memory (ROCm only) | MI300A-128GB | Nibi (whole-node, no CUDA, nascent software stack) |
+| ≤40 GB, FP16/BF16 only (no FP8) | A100-40GB | Narval |
+| Cost-efficient single-GPU inference | L40S-48GB (no NVLink) | PAICE: Killarney (std), Vulcan |
 
-Notes that bite:
-- **A100 (Narval) has no FP8** and a hard 40 GB ceiling — don't send an FP8 or >40 GB job there.
-- **MI300A (Nibi) is AMD/ROCm** — CUDA-only code will not run; whole-node scheduling; software stack is nascent.
-- **L40S** has no NVLink — great for single-GPU inference, poor for multi-GPU tensor-parallel.
+### 2. Job Shape, Interconnect, and Limits
+- **Fits a MIG slice (≤40 GB):** Prefer **Fir, Narval, Nibi, Rorqual** (lower RGU, faster backfill; max 1 MIG/job). Trillium and PAICE have no MIG.
+- **GPU granularity constraints:** Trillium allows only **1 GPU** (quarter-node) or **multiples of 4 GPUs** (whole nodes); `--mem` is ignored. TamIA requires **whole GPU nodes** (4× H100 or 8× H200).
+- **Tightly-coupled multi-node:** Prefer **Trillium** (fully non-blocking NDR IB: 800 Gb/s GPU, 400 Gb/s CPU) or **TamIA** (non-blocking NDR fat-tree). Fir/Narval/Rorqual have blocking factors; Nibi uses 200/400G Ethernet (non-blocking GPU-GPU; use `#SBATCH --switches=1` for tight CPU/multi-node jobs).
+- **Duration >24 h:** Avoid **Trillium** and **TamIA** (both cap compute jobs at **24 h**). General-purpose clusters and Vulcan allow up to **7 d** (confirm Nibi/Killarney via MCP).
+- **Large job counts:** Narval, Rorqual, and TamIA cap at **1000** queued+running jobs; Trillium caps at **500** queued / **150** running.
 
-## Step 2 — Match the job *shape* to scheduling + interconnect
+### 3. Compute-Node Internet and Storage Constraints
+- **Internet on compute nodes:** Full on **Fir, Nibi**; Squid domain whitelist on **Vulcan**; air-gapped (no internet) on **Narval, Rorqual, Trillium, TamIA**. Prefetch models/wheels on login nodes regardless for portability.
+- **Storage caveats:**
+  - **Trillium:** `$HOME` and `$PROJECT` are **read-only** on compute nodes (submit from and write to `$SCRATCH`); no local disk (`$SLURM_TMPDIR` is RAM disk).
+  - **Nibi:** `/scratch` uses 1 TB soft / 20 TB hard with a 60-day grace period (blocks writes, no auto-purge). Other clusters purge scratch after 60 days (Trillium purge policy TBD).
+  - **TamIA:** `$HOME` and `$PROJECT` currently have **no backups**.
 
-- **Small job that fits a MIG slice (≤10/20/40 GB)?** Prefer a **MIG-capable general-purpose cluster — Fir, Narval, Nibi, Rorqual.** Slices cost fewer RGU and backfill far sooner. Trillium and the PAICE clusters allocate **whole GPUs only** (TamIA *forces* all 4 GPUs per node).
-- **Tightly-coupled multi-node (large MPI / multi-node training)?** Interconnect quality matters most on **Trillium** (NDR InfiniBand, fully non-blocking, 800 Gb/s GPU) — it's the *large-parallel* system built for this. Narval/Rorqual/Fir are InfiniBand with blocking factors; **Nibi is Ethernet** (200/400 G) — add `#SBATCH --switches=1` to keep a job on one switch.
-- **Job longer than 24 h?** Most clusters allow 7 days; **TamIA caps jobs at 24 h.**
-- **Many small jobs?** QC clusters (Narval, Rorqual, TamIA) cap you at **1000 queued+running** jobs.
+### 4. Data Locality and Queue Depth
+- Run where large datasets already reside unless hardware requirements (e.g., FP8/VRAM) force a Globus transfer.
+- Break remaining ties by queue depth (PAICE queues are often shorter when eligible).
 
-## Step 3 — Compute-node internet (affects prefetch)
+## Cluster Summary
 
-It's **per-cluster**, not uniform:
+Verify current specs via MCP. Full endpoints and node details: `cluster-spec-sheet.md`. All listed GPU clusters support FP8 except Narval (A100).
 
-| Internet on compute nodes | Clusters |
-|---|---|
-| **Yes** (can download in-job) | Fir, Nibi |
-| **No** (air-gapped — prefetch on a login node) | Narval, Rorqual, TamIA |
-| **Proxy/whitelist only** | Vulcan (Squid proxy) |
-
-Code for the **air-gapped** case regardless (prefetch weights/packages on login) — it's portable across all of them and faster/reproducible even where internet is available.
-
-## Step 4 — Data locality, then queue, break ties
-
-- **Run where your data already lives.** Moving TBs between clusters (Globus) costs hours + duplicate storage and quota. Locality often outweighs a marginally better GPU — *unless* the GPU is a hard requirement (e.g. FP8 forces you off Narval). If you must move, budget the Globus transfer explicitly and keep a copy off scratch.
-- **Mind storage policy** (see spec sheet): **Nibi scratch** doesn't age-purge under its 1 TB soft limit; **every other cluster age-purges** scratch. Never keep the only copy of anything on scratch anywhere.
-- **Break remaining ties on queue depth** — among clusters that clear Steps 0–3, pick the shorter wait. PAICE clusters (if you're eligible) often have shorter GPU queues than the general-purpose fleet.
-
-## Quick comparison
-
-Verify via the MCP — specs and status drift. Detail + endpoints in `cluster-spec-sheet.md`.
-**FP8 note:** every cluster here supports FP8 **except Narval** (A100 is FP16/BF16 only), so FP8 is not a column below — it's "anything but Narval."
-
-| Cluster | Class | GPU(s) | GPU mem | MIG | Compute-node internet | Max job |
+| Cluster | Class | GPUs / node | MIG | Compute internet | Max job | Key constraint |
 |---|---|---|---|---|---|---|
-| **Fir** | general | H100 ×4/node | 80 GB | yes | yes | 7 d |
-| **Narval** | general | A100 ×4/node | 40 GB | yes (4 sizes) | no (air-gapped) | 7 d |
-| **Nibi** | general | H100 ×8/node (+MI300A) | 80 GB (128 GB) | yes | yes | — |
-| **Rorqual** | general | H100 ×4/node | 80 GB | yes | no (air-gapped) | 7 d |
-| **Trillium** | large-parallel | H100 ×4/node | 80 GB | no | restricted | — |
-| **TamIA** | PAICE (Mila) | H100 ×4 / H200 ×8 per node | 80 / ~141 GB | no | no (air-gapped) | 24 h |
-| **Killarney** | PAICE (Vector) | L40S ×4 / H100 ×8 per node | 48 / 80 GB | no | — | — |
-| **Vulcan** | PAICE (Amii) | L40S ×4/node | 48 GB | no | proxy/whitelist | 7 d |
+| **Fir** | GP | 4× H100-80GB | Yes (full names) | Yes | 7 d | VSCode blocked on login |
+| **Narval** | GP | 4× A100-40GB | Yes | No | 7 d | No FP8; AVX2 only; ≤1000 jobs |
+| **Nibi** | GP | 8× H100-80GB (+4× MI300A) | Yes (short names) | Yes | Check MCP | Ethernet; VAST apparent-size quota |
+| **Rorqual** | GP | 4× H100-80GB | Yes (short names) | No | 7 d | ≤1000 jobs |
+| **Trillium** | Parallel | 4× H100 (+H200/B200*) | No | No | 24 h | 1 or 4N GPUs; RO HOME/PROJECT; ≤500 queued |
+| **TamIA** | PAICE | 4× H100 / 8× H200 | No | No | 24 h | Whole-node GPU only; Canada-only; no backups yet |
+| **Killarney** | PAICE | 4× L40S / 8× H100 | No | Check MCP | Check MCP | NFSv3 (no `setfacl`); geo-blocked |
+| **Vulcan** | PAICE | 4× L40S-48GB | No | Proxy whitelist | 7 d | RoCE Ethernet |
 
-## Worked examples
+*Check B200 production availability via MCP (`Trillium`).
 
-- **8B model, MIG-friendly inference, you hold `def-` on Nibi+Narval+Rorqual:** any MIG cluster works; pick the smallest slice (`h100_2g.20gb` / `a100_3g.20gb`) on the shortest queue. Locality wins the tie.
-- **70B model in FP8:** H100 required → Fir/Nibi/Rorqual/Trillium — **not Narval** (A100, no FP8), even if the data is staged there. Move the data; budget the Globus transfer.
-- **Multi-node tightly-coupled training, 32+ GPUs:** **Trillium** (non-blocking NDR, whole-node culture) over the general-purpose clusters.
-- **AI researcher, lots of cheap single-GPU inference, has an `aip-` RAP:** **Vulcan** or **Killarney** (L40S) — PAICE queues, inference-class GPUs.
-
-## After choosing
-
-Hand off to **`running-on-alliance-hpc`** for environment setup, sbatch, GPU/MIG sizing, staging, and job ops on the cluster you picked.
+## Next Step
+- Load `cluster-spec-sheet.md` when you need exact endpoints, node counts, storage paths, or interconnect topology.
+- Hand off to `running-on-alliance-hpc` once the cluster is chosen.
